@@ -63,7 +63,11 @@ ol.eps li.paid .t { color:var(--muted); }
   document.getElementById("store").textContent = t.store;
   document.getElementById("note").textContent = t.note;
 
+  // Новая ссылка в той же вкладке: страница сама не перезагружается, делаем это сами.
+  window.addEventListener("hashchange", function () { location.reload(); });
   var hash = location.hash.slice(1);
+  var isShort = /^[0-9A-Za-z]{6,12}$/.test(hash);
+  if (!isShort) document.getElementById("note").textContent = "";
   var lead = document.getElementById("lead");
   var open = document.getElementById("open");
   if (!hash) { lead.textContent = t.bad; return; }
@@ -85,7 +89,7 @@ ol.eps li.paid .t { color:var(--muted); }
       var b = document.createElement("span"); b.className = "p"; b.textContent = (pod[1] || "") + (paid ? " · " + t.paid : "");
       li.appendChild(a); li.appendChild(b); list.appendChild(li);
     });
-    if (anyPaid) document.getElementById("note").textContent = t.paidNote + " " + t.note;
+    if (anyPaid) document.getElementById("note").textContent = t.paidNote + (isShort ? " " + t.note : "");
   }
 
   function decode(token) {
@@ -110,7 +114,7 @@ ol.eps li.paid .t { color:var(--muted); }
     return;
   }
 
-  var tokenPromise = /^[0-9A-Za-z]{6,12}$/.test(hash)
+  var tokenPromise = isShort
     ? fetch(API + hash).then(function (r) {
         if (r.status === 404) throw new Error("gone");
         if (!r.ok) throw new Error("offline");
