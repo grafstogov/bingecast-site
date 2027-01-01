@@ -15,6 +15,7 @@ ol.eps { list-style:none; padding:0; margin:20px 0 0; border-top:1px solid var(-
 ol.eps li { padding:12px 0; border-bottom:1px solid var(--line); }
 ol.eps .t { display:block; }
 ol.eps .p { display:block; color:var(--muted); font-size:15px; }
+ol.eps li.paid .t { color:var(--muted); }
 </style>
 </head>
 <body>
@@ -28,6 +29,7 @@ ol.eps .p { display:block; color:var(--muted); font-size:15px; }
 </main>
 <script>
 (function () {
+  var API = "https://bingecast-push.grafstogov.workers.dev/v1/queue/";
   var ru = /^(ru|uk|be|kk)/i.test(navigator.language || "");
   var t = ru ? {
     title: "Очередь подкастов",
@@ -35,8 +37,12 @@ ol.eps .p { display:block; color:var(--muted); font-size:15px; }
     open: "Открыть в Bingecast",
     store: "Нет Bingecast? Скачать в App Store",
     bad: "Ссылка повреждена или неполная. Попросите прислать её ещё раз.",
+    gone: "Такой очереди нет. Возможно, ссылка скопировалась не целиком.",
+    offline: "Не получилось загрузить очередь. Проверьте интернет и обновите страницу.",
     old: "Браузер не смог прочитать ссылку, но Bingecast откроет её сам.",
-    note: "Список хранится только в самой ссылке и никуда не отправляется.",
+    paid: "по подписке",
+    paidNote: "Выпуски с пометкой «по подписке» из платных подкастов: Bingecast добавит их, если вы сами подписаны на эти подкасты.",
+    note: "Очередь хранится на сервере Bingecast и открывается только по этой ссылке.",
     ep: function (n) { var a = n % 10, b = n % 100; return n + (a === 1 && b !== 11 ? " выпуск" : a >= 2 && a <= 4 && (b < 12 || b > 14) ? " выпуска" : " выпусков"); }
   } : {
     title: "Podcast queue",
@@ -44,8 +50,12 @@ ol.eps .p { display:block; color:var(--muted); font-size:15px; }
     open: "Open in Bingecast",
     store: "Don’t have Bingecast? Get it on the App Store",
     bad: "This link is broken or incomplete. Ask for it again.",
+    gone: "There’s no such queue. The link may have been copied only in part.",
+    offline: "Couldn’t load the queue. Check your connection and reload the page.",
     old: "Your browser couldn’t read the link, but Bingecast can open it.",
-    note: "The list lives only in the link itself and isn’t sent anywhere.",
+    paid: "subscribers only",
+    paidNote: "Episodes marked “subscribers only” are from paid podcasts: Bingecast adds them if you subscribe to those podcasts yourself.",
+    note: "The queue is stored on the Bingecast server and opens only from this link.",
     ep: function (n) { return n + (n === 1 ? " episode" : " episodes"); }
   };
   document.documentElement.lang = ru ? "ru" : "en";
@@ -53,39 +63,66 @@ ol.eps .p { display:block; color:var(--muted); font-size:15px; }
   document.getElementById("store").textContent = t.store;
   document.getElementById("note").textContent = t.note;
 
-  var token = location.hash.slice(1);
+  var hash = location.hash.slice(1);
   var lead = document.getElementById("lead");
   var open = document.getElementById("open");
-  if (!token) { lead.textContent = t.bad; return; }
-  open.href = "bingecast://queue#" + token;
-  open.textContent = t.open;
-  open.hidden = false;
+  if (!hash) { lead.textContent = t.bad; return; }
 
-  function show(data) {
+  function show(data, token) {
+    open.href = "bingecast://queue#" + token;
+    open.textContent = t.open;
+    open.hidden = false;
     lead.textContent = t.lead(t.ep(data.e.length));
     var list = document.getElementById("list");
+    var anyPaid = false;
     data.e.forEach(function (item) {
       var pod = data.p[item[0]] || [];
+      var paid = !pod[0];
+      anyPaid = anyPaid || paid;
       var li = document.createElement("li");
+      if (paid) li.className = "paid";
       var a = document.createElement("span"); a.className = "t"; a.textContent = item[2] || "";
-      var b = document.createElement("span"); b.className = "p"; b.textContent = pod[1] || "";
+      var b = document.createElement("span"); b.className = "p"; b.textContent = (pod[1] || "") + (paid ? " · " + t.paid : "");
       li.appendChild(a); li.appendChild(b); list.appendChild(li);
     });
+    if (anyPaid) document.getElementById("note").textContent = t.paidNote + " " + t.note;
   }
 
-  try {
+  function decode(token) {
     var b64 = token.replace(/-/g, "+").replace(/_/g, "/");
     while (b64.length % 4) b64 += "=";
     var bin = atob(b64), bytes = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    if (!("DecompressionStream" in window)) { lead.textContent = t.old; return; }
     var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-    new Response(stream).text().then(function (text) {
+    return new Response(stream).text().then(function (text) {
       var data = JSON.parse(text);
       if (!data || !data.e || !data.e.length) throw new Error("empty");
-      show(data);
-    }).catch(function () { lead.textContent = t.bad; open.hidden = true; });
-  } catch (e) { lead.textContent = t.bad; open.hidden = true; }
+      return data;
+    });
+  }
+
+  function fail(message) { lead.textContent = message; open.hidden = true; }
+
+  if (!("DecompressionStream" in window)) {
+    // Старый браузер: страница список не покажет, но приложение откроет ссылку само.
+    open.href = "bingecast://queue#" + hash; open.textContent = t.open; open.hidden = false;
+    lead.textContent = t.old;
+    return;
+  }
+
+  var tokenPromise = /^[0-9A-Za-z]{6,12}$/.test(hash)
+    ? fetch(API + hash).then(function (r) {
+        if (r.status === 404) throw new Error("gone");
+        if (!r.ok) throw new Error("offline");
+        return r.json();
+      }).then(function (j) { return j.token; }, function (e) { throw new Error(e.message === "gone" ? "gone" : "offline"); })
+    : Promise.resolve(hash);
+
+  tokenPromise.then(function (token) {
+    return decode(token).then(function (data) { show(data, token); }, function () { throw new Error("bad"); });
+  }).catch(function (e) {
+    fail(e.message === "gone" ? t.gone : e.message === "offline" ? t.offline : t.bad);
+  });
 })();
 </script>
 </body>
